@@ -531,3 +531,33 @@ def test_pipeline_log_progress_does_not_raise():
     pipeline = _build(num_workers=1, total=3)
     pipeline.run(install_signal_handlers=False)
     pipeline.log_progress()  # 只要不抛异常即可
+
+
+def test_retry_drains_full_input_queue():
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class FlakyProcessor(BaseProcessor):
+        def process(self, item):
+            calls.append(item)
+            if calls == ["first"]:
+                entered.set()
+                assert release.wait(2)
+                raise RuntimeError("retry once")
+
+    queue = Queue(maxsize=1)
+    queue.put("first")
+    pool = WorkerPool(FlakyProcessor, queue, num_workers=1, max_retries=1)
+    pool.start()
+    assert entered.wait(2)
+    queue.put_nowait("second")
+    release.set()
+
+    stopped = threading.Thread(target=pool.stop, daemon=True)
+    stopped.start()
+    stopped.join(2)
+    assert not stopped.is_alive()
+    assert calls == ["first", "first", "second"]
+    assert pool.stats()["retries"] == 1
+    assert pool.stats()["processed"] == 2

@@ -69,7 +69,7 @@ class BaseProcessor(ABC):
             item (Any): 处理失败的数据。
             exc (Exception): 捕获到的异常。
             will_retry (bool, optional): `WorkerPool` 配置了 `max_retries` 且还有重试次数时为
-                `True`，此时数据会被重新放回队列，不会丢失。
+                `True`，此时当前处理线程会重试该条数据。
         """
         action = "retrying" if will_retry else "dropping"
         logger.exception(
