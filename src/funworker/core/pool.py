@@ -22,16 +22,6 @@ def default_num_workers() -> int:
     return os.cpu_count() or 1
 
 
-class _Envelope:
-    """内部使用：包装一条正在重试中的数据，记录已经重试了多少次。"""
-
-    __slots__ = ("item", "attempts")
-
-    def __init__(self, item: Any, attempts: int):
-        self.item = item
-        self.attempts = attempts
-
-
 class WorkerPool:
     """多线程处理单元包装器：从 `input_queue` 取数据交给处理单元处理，结果写入 `output_queue`。
 
@@ -131,29 +121,26 @@ class WorkerPool:
                 try:
                     if raw is STOP:
                         break
-                    item, attempts = (
-                        (raw.item, raw.attempts)
-                        if isinstance(raw, _Envelope)
-                        else (raw, 0)
-                    )
-                    try:
-                        result = processor.process(item)
-                    except Exception as exc:
-                        will_retry = attempts < self.max_retries
-                        with self._counter_lock:
+                    for attempt in range(max(0, self.max_retries) + 1):
+                        try:
+                            result = processor.process(raw)
+                        except Exception as exc:
+                            will_retry = attempt < self.max_retries
+                            with self._counter_lock:
+                                if will_retry:
+                                    self._retries += 1
+                                else:
+                                    self._failed += 1
+                            processor.on_error(raw, exc, will_retry=will_retry)
                             if will_retry:
-                                self._retries += 1
-                            else:
-                                self._failed += 1
-                        processor.on_error(item, exc, will_retry=will_retry)
-                        if will_retry:
-                            self.input_queue.put(_Envelope(item, attempts + 1))
-                        elif self.dead_letter_queue is not None:
-                            self.dead_letter_queue.put(item)
-                    else:
-                        with self._counter_lock:
-                            self._processed += 1
-                        self._emit(result)
+                                continue
+                            if self.dead_letter_queue is not None:
+                                self.dead_letter_queue.put(raw)
+                        else:
+                            with self._counter_lock:
+                                self._processed += 1
+                            self._emit(result)
+                        break
                 finally:
                     self.input_queue.task_done()
         except BaseException as exc:  # noqa: BLE001
